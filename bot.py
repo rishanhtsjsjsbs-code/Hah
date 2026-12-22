@@ -146,6 +146,22 @@ async def dashboard(update,context):
     await update.effective_message.reply_text(f"📊 *Dashboard*\nName: {u['name'] or 'Guest'}\nState: {u['state'] or 'Not set'}\nAvailable jobs: {jobs}\nQuiz points: {u['points']}\nPremium: {'Active' if is_premium(uid) else 'Inactive'}",parse_mode=ParseMode.MARKDOWN)
 
 async def show_items(update, kind, state=None, query=None):
+    # Job Alerts are shown one job per message with a Next Job button.
+    if kind == "job":
+        uid=update.effective_user.id; u=get_user(uid)
+        job_state=state or (u['state'] if u else '') or 'ALL'
+        if query:
+            rows=db("SELECT id,body,state FROM items WHERE kind='job' AND (state='ALL' OR upper(state)=upper(%s)) AND body ILIKE %s ORDER BY id DESC LIMIT 1",(job_state,f"%{query}%"))
+        else:
+            rows=db("SELECT id,body,state FROM items WHERE kind='job' AND (state='ALL' OR upper(state)=upper(%s)) ORDER BY id DESC LIMIT 1",(job_state,))
+        if not rows:
+            await update.effective_message.reply_text("Koi job nahi mila. State set karne ke liye /register use karein.")
+            return
+        await update.effective_message.reply_text(
+            f"💼 *Job Alert*\n🆔 #{rows[0]['id']} | {rows[0]['state']}\n\n{rows[0]['body']}",
+            parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("➡️ Next Job", callback_data="jobpage:1")]]))
+        return
     uid=update.effective_user.id; u=get_user(uid)
     state=state or (u['state'] if u else '') or 'ALL'
     if query:
@@ -155,6 +171,24 @@ async def show_items(update, kind, state=None, query=None):
     if not rows: await update.effective_message.reply_text("Koi result nahi mila. State set karne ke liye /register use karein."); return
     msg="\n\n".join(f"🆔 #{r['id']}  |  {r['state']}\n{r['body']}" for r in rows)
     await update.effective_message.reply_text(msg[:4000],disable_web_page_preview=True)
+
+async def send_job_page(query, context, offset, chat_id, message_id=None, state=None):
+    u=get_user(chat_id)
+    state=state or (u['state'] if u else '') or 'ALL'
+    rows=db("SELECT id,body,state FROM items WHERE kind='job' AND (state='ALL' OR upper(state)=upper(%s)) ORDER BY id DESC LIMIT 1 OFFSET %s",(state,offset))
+    if not rows:
+        if message_id:
+            await context.bot.edit_message_text(chat_id=chat_id,message_id=message_id,text="✅ Abhi aur jobs available nahi hain.")
+        else:
+            await context.bot.send_message(chat_id,"✅ Abhi aur jobs available nahi hain.")
+        return
+    r=rows[0]
+    text=f"💼 *Job Alert*\n🆔 #{r['id']} | {r['state']}\n\n{r['body']}"
+    keyboard=InlineKeyboardMarkup([[InlineKeyboardButton("➡️ Next Job",callback_data=f"jobpage:{offset+1}")]])
+    if message_id:
+        await context.bot.edit_message_text(chat_id=chat_id,message_id=message_id,text=text,parse_mode=ParseMode.MARKDOWN,disable_web_page_preview=True,reply_markup=keyboard)
+    else:
+        await context.bot.send_message(chat_id,text,parse_mode=ParseMode.MARKDOWN,disable_web_page_preview=True,reply_markup=keyboard)
 
 async def jobsearch(update,context):
     q=arg_text(update)
@@ -277,7 +311,7 @@ async def premiumgrant(update, context):
 # ---------- Feedback, referrals, language, PDF/photo tools ----------
 async def feedback(update,context):
     context.user_data['await_feedback']=True
-    await update.effective_message.reply_text("Apna feedback ya support message bhejiye. Cancel ke liye /cancel.")
+    await update.effective_message.reply_text("Apna feedback ya support message bhejiye. Direct support: @oye_babyy\nCancel ke liye /cancel.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Contact Support", url="https://t.me/oye_babyy")]]))
 
 async def refer(update,context):
     uid=update.effective_user.id; me=await context.bot.get_me()
@@ -361,7 +395,7 @@ async def text_router(update,context):
     else: await msg.reply_text("Menu se option chuniye ya /help dekhein.")
 
 async def help_cmd(update,context):
-    await update.effective_message.reply_text("*Student Helper Commands*\n/start – Start bot\n/register Name | State | Preference – Profile\n/profile – Profile details\n/jobsearch keyword – Search jobs\n/quiz – Daily quiz\n/qr – Payment QR dekhein\n/refer – Referral link\n/feedback – Support\n\nAdmin: /addjob STATE | details, /adddeal, /addlocal, /addquiz Question | A | B | C | 2, /del ID, /addqr (then send QR photo), /premiumgrant USER_ID DAYS, /stats, /broadcast text, /admin",parse_mode=ParseMode.MARKDOWN)
+    await update.effective_message.reply_text("*Student Helper Help & Support*\n/start – Start bot\n/register Name | State | Preference – Profile\n/profile – Profile details\n/jobsearch keyword – Search jobs\n📚 Job Alerts – Ek message mein ek job; Next Job button se agli job\n/quiz – Daily quiz\n/qr – Payment QR dekhein\n/refer – Referral link\n/feedback – Send feedback\n\n💬 Direct Support: @oye_babyy\n\nAdmin: /addjob STATE | details, /adddeal, /addlocal, /addquiz Question | A | B | C | 2, /del ID, /addqr (then send QR photo), /premiumgrant USER_ID DAYS, /stats, /broadcast text, /admin",parse_mode=ParseMode.MARKDOWN,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Contact Support",url="https://t.me/oye_babyy")]]))
 
 async def admin_panel(update,context):
     if not is_admin(update): return
@@ -378,6 +412,11 @@ async def callbacks(update,context):
         else:
             await q.answer("Abhi channel membership detect nahi hui.",show_alert=True)
     elif q.data.startswith('quiz:'): await quiz_answer(update,context)
+    elif q.data.startswith('jobpage:'):
+        await q.answer()
+        try: offset=max(0,int(q.data.split(':',1)[1]))
+        except (ValueError, IndexError): offset=0
+        await send_job_page(q,context,offset,q.message.chat_id,q.message.message_id)
     elif q.data.startswith('admin_'):
         if not is_admin(update): await q.answer('Not allowed',show_alert=True); return
         await q.answer()
